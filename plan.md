@@ -178,9 +178,12 @@ worker 端点汇总：`POST /v1/ffmpeg`、`GET /healthz`（返回含 `"status": 
 - [ ] 部署 m64（低权重+nice）→ 双渠道分流验证
 
 ### M3 — Hub WebUI（Go）
-- [ ] settings.json(0600)/扫描(WebDAV PROPFIND+basename 跳过 / 本地路径)/预设(archive/standard/fast/normal/quality/extreme+自定义)/队列(并发 4-8)/状态表/重试(3 退避)/续跑/post-action(保留/移动/删除+二次确认)/dry-run(显示 ffmpeg 命令)/统计(压缩率/files/s/ETA/按 host)
-- [ ] 内嵌静态 UI，bind 0.0.0.0，m64 部署，LOQ 浏览器访问
-- [ ] 500 张真实照片批量验证
+- [x] settings.json(0600)/扫描(WebDAV PROPFIND+basename 跳过 / 本地路径)/预设(archive/standard/fast/normal/quality/extreme+自定义)/队列(并发 4-8)/状态表/重试(3 退避)/续跑/post-action(保留/移动/删除+二次确认)/dry-run(显示 ffmpeg 命令)/统计(压缩率/files/s/ETA/按 host)
+  —— 2026-12-28 实现完毕（hub/ b1f9eec+b58c841）；WebDAV 客户端就绪但 192.168.100.20:11437 当前离线未实测
+- [x] 内嵌静态 UI，bind 0.0.0.0，m64 部署（:8300），LOQ 浏览器访问验证 200
+- [x] m64 真实照片 E2E：3 张 avif standard 全 done（FF-LOQ×2 + FF-D3180×1，61.7% 压缩率，输出有效 AVIF）；
+  post_action=move 验证（源 → .ffmpeg-processed/）；output_exists 跳过（目录+单文件）；dry-run 命令渲染；settings.json 0600
+- [ ] 500 张真实照片批量验证（m64 ~/Pictures/wallpapers 有 2193 张可用）
 
 ### M4 — AVIF 调优
 - [ ] 速度分档实测（snap cpu-used 6-8 / balanced 4-5 / max 0-2）、ICC 保留验证（照片偏色）、千张 soak（含杀进程续跑）
@@ -300,3 +303,10 @@ custom：format(webp/avif/jpg/png) + quality + speed + resize(max_w/max_h) + str
 ### UI（单页）
 顶栏：连接状态（one-api/webdav）、并发、暂停/恢复 · 左栏：源+扫描+文件勾选+预设+输出+post-action+入队 ·
 主区：作业表（2s 轮询：状态/host/in→out/比率/耗时/错误/重试）· 底栏：统计条 · 设置 modal
+- 2026-12-28：**M3 Hub WebUI 实现+部署 m64**——hub/（Go stdlib 单二进制+内嵌 UI，commit b1f9eec）：
+  扫描（本地+WebDAV PROPFIND）/6 内置预设+自定义/队列（动态并发 1-8、暂停/取消、3 次退避重试）/
+  post-action（keep/move/delete+UI 二次确认）/dry-run（渲染等价 ffmpeg 命令）/统计（压缩率、5min 速率、ETA、按 host）/
+  续跑（jobs.json 原子写，重启 running→pending）/鉴权（首启生成 token，API 掩码密钥，settings.json 0600）。
+  部署：m64 ~/LLM/ffmpeg-hub.sh（build-if-stale），:8300，LOQ LAN 访问 200。
+  E2E：m64 真实照片 3 张 avif 全 done（FF-LOQ×2+FF-D3180×1，61.7%，输出有效）；move/skip/dry-run 验证过；
+  修 1 bug（单文件扫描漏 output_exists 检查，b58c841）。WebDAV 服务器 192.168.100.20:11437 离线，客户端未实测。
