@@ -186,8 +186,15 @@ worker 端点汇总：`POST /v1/ffmpeg`、`GET /healthz`（返回含 `"status": 
 - [ ] 速度分档实测（snap cpu-used 6-8 / balanced 4-5 / max 0-2）、ICC 保留验证（照片偏色）、千张 soak（含杀进程续跑）
 
 ### M5 — 舰队 + 远端
-- [ ] d3180/gt20/lgv35/mate10 部署（termux 路径/SELinux chcon/nice/线程数按 kokoro 经验）
-- [ ] weight/priority 配方（LOQ 高、m64 最低、手机低）；实际图片批量验证
+- [x] m64 部署（generic 脚本 + entry env THREADS=2/NICE=10 + modeldeck pull 07762e9 重建 + reload）✅ FF-M64 id=101
+- [x] d3180 部署 ✅ FF-D3180 id=102（host=kali→FF-D3180）
+- [x] gt20 部署（原地 go 重建）✅ FF-GT20 id=103
+- [x] lgv35 部署 ✅ FF-LGV35 id=104（**踩坑**：交叉编译二进制 Android 拒跑 e_type:2 → 改用 gt20 原生 bionic PIE 二进制 + chcon）
+- [x] mate10 部署 ✅ FF-MATE10 id=105（同 lgv35 方案）
+- [x] worker 加 `FFMPEG_WORKER_NAME` env（Termux 主机名全是 localhost，舰队身份靠它）commit 3a52330
+- [x] weight 配方：LOQ 10 / GT20 5 / LGV35 4 / MATE10 2 / D3180 2 / M64 1；6 渠道探活全过（chat 桩）
+- [x] 真实图片验证：AbbeyGardens.jpg 342KB ×12 次 webp → **6 节点全命中**，输出与手动 ffmpeg 一致；
+      webp 对已压缩 mjpeg 源无增益（107%）属正常，avif crf30 -30%
 - [ ] vastai/vps：tailscale → 渠道模板；（备选 CF quick tunnel，URL 漂移注意）
 - [ ] 可选：worker 启动自动注册渠道；one-api 正经 testFFmpegChannel(op:probe)；X-Deck-Model header 透传（免 modeldeck 缓冲大 body）；maxJSONBody 提升
 
@@ -211,22 +218,33 @@ worker 端点汇总：`POST /v1/ffmpeg`、`GET /healthz`（返回含 `"status": 
 
 ## 8. 当前状态快照（压缩后从这里接续）
 
-- **M1 ✅ 完成**：全链路验证通过——one-api(m64:3000, 新二进制 commit 59d10ccd) → 渠道 FF-LOQ(id=100, type50, local_model, supported_endpoints ["ffmpeg"]) → modeldeck(LOQ:12688, 白名单 commit 07762e9) → worker(127.0.0.1:11450)。E2E：avif 4K 800KB→271KB 3.65s host=cachyos-LOQ；探活 test/100 通过（chat 桩回 "4"）；零配额审计日志正常；大 body 不进日志。
+- **M1 ✅ + M5 舰队部署 ✅（2026-12-28）**：6 节点全部上线并经 one-api 派发验证——
+  FF-LOQ(100,w10) / FF-M64(101,w1) / FF-D3180(102,w2) / FF-GT20(103,w5) / FF-LGV35(104,w4) / FF-MATE10(105,w2)。
+  全部 type 50 + local_model + supported_endpoints ["ffmpeg"]；真实照片 12 连发 6 节点全命中，输出与手动 ffmpeg 一致。
 - **关键资产位置**：
-  - E2E token：`/tmp/opencode/oneapi_e2e_token`（0600，models 限定 ffmpeg-*；/tmp 重启会丢——需要时可用 admin token 重建）
+  - E2E token：`/tmp/opencode/oneapi_e2e_token`（0600，models 限定 ffmpeg-*；/tmp 重启会丢——可用 admin token 重建）
   - one-api admin access token：mneme 检索 `019e8bdc8e5b7bdb856f2e4560b55fc9`（Authorization 裸 token，已验证有效）
-  - LOQ DECK_TOKEN：`~/app/modeldeck/.env`（不打印）
+  - 各设备 DECK_TOKEN：`~/modeldeck/.env`（m64/d3180）或 Termux `$HOME/modeldeck/.env`（不打印）
   - m64 one-api：`ssh m64`，~/app/one-api，DB data/one-api.db，sudo systemctl restart one-api
-- **下一步（按序，用户指令：WebUI 设计 + 其他设备部署 + 实际图片验证）**：
-  1. **M5 设备部署**（先做，快）：m64/d3180/gt20/lgv35/mate10 各装 worker+modeldeck entry+渠道。要点：各设备 git clone 本仓库；检查 ffmpeg/编码器；Termux 路径 `/data/data/com.termux/files/home/`；lgv35 SELinux chcon；modeldeck 需含 07762e9 白名单（各设备 pull+update_build.sh+重启；d3180/gt20/lgv35/mate10 支持 reload API 但白名单是二进制改动→必须重启进程）；m64 的 modeldeck 系统级 inactive——先查它有没有 --user modeldeck 在跑（kokoro 渠道 81 怎么活的），没有就考虑 worker 直绑 LAN+token 或装 modeldeck；d3180 用 192.168.100.78 侧地址；渠道 weight：LOQ 10 > 其他，m64 最低（priority 拉低+nice）
-  2. **舰队 E2E**：找真实图片（LOQ 上 ~/app/media_compress 测试图或 VL_photo-autoremark 数据）→ 多模型多设备派发验证 host 分布
-  3. **M3 Hub WebUI**：Go 单二进制+内嵌 UI，部署 m64，settings.json(0600)，扫描/预设/队列/重试/续跑/post-action/dry-run/统计（详见 §7 风险与早前计划）
-  4. **M2 worker v1 完善**：CPU 预算（cgroup）、Bearer 强制（非 127.0.0.1 绑定时）、结构化日志、extra_args 白名单
-  5. **M4 AVIF 调优**：速度分档、ICC、soak
-- **遗留备忘**：one-api 存量测试失败 TestShouldRetryClientError/TestShouldRetry_ClientAndAuthMatrix（与本项目无关）；relay_test.go gofmt 存量未格式化；hourly 渠道测试会拉起 worker 跑 chat 桩（0.4s，无害）。
+  - Termux deck 二进制来源：gt20 原生构建（bionic PIE）→ scp；**别从 LOQ 交叉编译**（Android 拒跑 e_type:2）
+  - entries.yaml 备份：各设备 `~/.config/modeldeck/entries.yaml.bak-20261228`
+- **下一步（按序，用户指令：WebUI 设计 + 部署 + 实际图片验证——部署与图片验证已完成）**：
+  1. **M3 Hub WebUI**（主要剩余工作）：Go 单二进制 + 内嵌 UI，部署 m64（端口 ~8300），
+     settings.json(0600) 存 one-api token；功能：扫描目录/拖拽队列 → 预设（格式/质量/resize）→
+     批量派发（经 one-api /v1/ffmpeg）→ 进度/重试/续跑 → post-action（WebDAV/本地归档）→ 统计。
+     设计先写进 plan.md 新节，评审后开工。LOQ 经 LAN 访问 m64 hub。
+  2. M2 worker v1 完善：CPU 预算（cgroup）、非 127.0.0.1 绑定时强制 Bearer、结构化日志、extra_args 白名单
+  3. M4 AVIF 调优：速度分档、ICC、soak
+  4. vastai/vps 远端节点（tailscale）
+- **遗留备忘**：one-api 存量测试失败 TestShouldRetryClientError/TestShouldRetry_ClientAndAuthMatrix（与本项目无关）；
+  relay_test.go gofmt 存量未格式化；hourly 渠道测试会拉起各设备 worker 跑 chat 桩（无害）；
+  webp 对已压缩源无增益（107%）属源图特性，验收用 avif。
 
 ## 9. 会话日志（append-only）
 
 - 2026-12-28：计划定稿（数据面 base64、/v1/ffmpeg 独立格式替换 OCR、local_model 免超时、modeldeck 对接）；完成 §3 全部源码调查；建项目+plan.md。
 - 2026-12-28：M1 推进——GitHub remote 建立；worker 写完+冒烟全绿（修了一个 bug：cmd 缺 ffmpeg 前缀）；modeldeck 白名单一行+重建+重启+经 deck 直测 OK；one-api 改造完成（OCR 全删→FFmpeg mode/endpoint/RelayFFmpegHelper 透传+零配额日志；type 50=OpenAICompatible 路径原样透传故 adaptor 零改动；getRequestModel 通用提取 model 故 auth 零改动；Distribute 按 supported_endpoints+abilities 路由已核实）；测试全绿（除 2 存量失败）；m64 部署中。
-- 2026-12-28：**M1 达成**——m64 新二进制上线；渠道 FF-LOQ(id=100)+E2E token 建好；webp/avif E2E 全通（host=cachyos-LOQ，avif 4K 33.9% 压缩 3.65s）；探活通过；日志零配额+无 body 泄漏。下一步：舰队部署（m64/d3180/gt20/lgv35/mate10）→ 真实图片验证 → Hub WebUI。
+- 2026-12-28：**M1 达成**——m64 新二进制上线；渠道 FF-LOQ(id=100)+E2E token 建好；webp/avif E2E 全通（host=cachyos-LOQ，avif 4K 33.9% 压缩 3.65s）；探活通过；日志零配额+无 body 泄漏。下一步：舰队部署（m64/d3180/gt20/lgv35/mate10）→ 真实图片验证 → Hub WebUI。- 2026-12-28：**M5 舰队部署完成**——m64/d3180/gt20/lgv35/mate10 全部上线（worker+entry+modeldeck 07762e9+渠道 id 101-105）；
+  worker 加 FFMPEG_WORKER_NAME（3a52330）；Termux 踩坑：交叉编译二进制 Android 拒跑 → gt20 原生 bionic PIE 二进制分发；
+  entries.yaml 尾无换行坑（gt20）；6 渠道探活全过；真实照片 AbbeyGardens.jpg 12 连发 6 节点全命中、输出与手动 ffmpeg 一致。
+  下一步：M3 Hub WebUI（设计→实现→部署 m64）。

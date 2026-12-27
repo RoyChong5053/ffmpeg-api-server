@@ -20,13 +20,16 @@ one-api (m64:3000) ──HTTP──> 各设备 modeldeck (:12688, Bearer DECK_TO
 
 | 设备 | 系统/硬件 | 启动脚本 | entry/端口 | 线程/调优 | one-api 渠道 | 状态 |
 |---|---|---|---|---|---|---|
-| LOQ | CachyOS, Ryzen 7 7435HS 16T + RTX 4060 | `~/LLM/ffmpeg-api-server.sh` | `ffmpeg` / 11450 | worker 内 min(nproc,8)，无 nice（主力节点） | FF-LOQ (weight 10) | ✅ M1 已验证 |
-| m64 | Ubuntu, Core2 Duo 2T（one-api 控制面） | 待部署 | `ffmpeg` / 11450 | `nice -n 10` + `FFMPEG_WORKER_THREADS=2` | FF-M64 (weight 1, priority 最低) | M2 |
-| d3180 | Kali, Celeron N3060 2T | 待部署 | `ffmpeg` / 11450 | `nice 10` + threads 2（照 kokoro 经验） | FF-D3180 | M5 |
-| gt20 | Termux aarch64 8T | 待部署 | `ffmpeg` / 11450 | threads 按 nproc | FF-GT20 | M5 |
-| lgv35 | Termux aarch64 8T | 待部署 | `ffmpeg` / 11450 | **SELinux: 拷贝后 `chcon --reference` 现有文件** | FF-LGV35 | M5 |
-| mate10 | Termux aarch64 4T | 待部署 | `ffmpeg` / 11450 | cpuset 锁 4 核 | FF-MATE10 | M5 |
+| LOQ | CachyOS, Ryzen 7 7435HS 16T + RTX 4060 | `~/LLM/ffmpeg-api-server.sh` | `ffmpeg` / 11450 | worker 内 min(nproc,8)，无 nice（主力节点） | FF-LOQ (id=100, weight 10) | ✅ 已部署 |
+| m64 | Ubuntu, Core2 Duo 2T（one-api 控制面） | 同上（generic） | `ffmpeg` / 11450 | `FFMPEG_WORKER_NICE=10` + `THREADS=2` | FF-M64 (id=101, weight 1, base_url 127.0.0.1) | ✅ 已部署 |
+| d3180 | Kali, Celeron N3060 2T | 同上（generic） | `ffmpeg` / 11450 | `NICE=10` + `THREADS=2` | FF-D3180 (id=102, weight 2, 192.168.100.38) | ✅ 已部署 |
+| gt20 | Termux aarch64 8T | 同上（generic） | `ffmpeg` / 11450 | 默认 min(nproc,8) | FF-GT20 (id=103, weight 5, 192.168.100.242) | ✅ 已部署 |
+| lgv35 | Termux aarch64 6T | 同上（generic） | `ffmpeg` / 11450 | 默认；**SELinux: 新文件 `chcon --reference` 现有文件** | FF-LGV35 (id=104, weight 4, 192.168.100.252) | ✅ 已部署 |
+| mate10 | Termux aarch64 2T | 同上（generic） | `ffmpeg` / 11450 | 默认 | FF-MATE10 (id=105, weight 2, 192.168.100.22) | ✅ 已部署 |
 | vastai/vps | 租卡实例 | install 模板 | tailscale 暴露 | CPU 预算 50% + nice 10 | 临时渠道 | M5+ |
+
+全部设备 worker 均报告 host=FF-<DEV>（`FFMPEG_WORKER_NAME` entry env；Termux 主机名全是 localhost）。
+真实照片 E2E（2026-12-28）：12 次 webp 请求 6 节点全命中，输出与本地手动 ffmpeg 转档一致。
 
 Termux 项目路径惯例：`/data/data/com.termux/files/home/app/ffmpeg-api-server`。
 modeldeck 脚本目录：`~/LLM/`（Termux 上是 `$PREFIX/../../home/.../LLM` 即 `~/LLM`）。
@@ -47,3 +50,22 @@ modeldeck 脚本目录：`~/LLM/`（Termux 上是 `$PREFIX/../../home/.../LLM` �
 worker 启动时检测编码器，只广播会做的：`ffmpeg`（万能）、`ffmpeg-webp`、`ffmpeg-avif`（需 libaom-av1）、`ffmpeg-jpg`、`ffmpeg-png`。
 渠道 `models` 字段只写该设备真实具备的标签 → one-api abilities 路由保证任务只派给会做的机器。
 termux 手机若缺 libaom-av1 就只有 webp/jpg/png。
+
+## 部署踩坑记录（2026-12-28 舰队部署实测）
+
+1. **Termux 二进制必须是 bionic PIE**：从 x86_64 Linux 交叉编译（`GOOS=linux GOARCH=arm64`，
+   静态或 `-buildmode=pie`+glibc interpreter）的二进制在 Android 上报
+   `unexpected e_type: 2` 或直接找不到 `/lib/ld-linux-aarch64.so.1`。
+   正确做法：在有 Termux go 的设备（gt20）上原生构建，scp 二进制到其他 Termux 设备；
+   或在设备本机构建（lgv35/mate10 无 go）。替换后 `chcon --reference=旧文件 新文件`（SELinux）。
+2. **entries.yaml 追加前先确认文件以换行结尾**：gt20 的文件尾无换行，`cat >>` 把新 entry
+   拼到上一个 entry 的 tag 行里，YAML 直接解析失败。稳妥流程：`cp` 备份 → `echo "" >>` →
+   `cat fragment >>` → `./deck validate -config ...` 通过后再重启/reload。
+3. **热加载**：`POST /api/config/reload`（Bearer DECK_TOKEN）改 entries 后零停机生效；
+   但 modeldeck 二进制更新（如 /v1/ffmpeg 白名单）必须重启进程。
+   m64/d3180: `systemctl --user restart modeldeck`；Termux: `./start-termux.sh stop && BG=1 ./start-termux.sh`。
+4. **重启 deck 会杀掉在跑的子 worker**（ttl 保温的也会）；无状态设计下下次请求自动重拉，可接受。
+5. **one-api 渠道 base_url**：m64 上的渠道用 `http://127.0.0.1:12688`（one-api 同机）；
+   其他设备用 LAN IP（192.168.100.x）。m64 双网卡（10.2 有线 / 100.78 Wi-Fi），到 100.x 全可达。
+6. **webp 对已压缩源无增益属正常**：1080p mjpeg 照片（342KB）→ webp q80 ≈ 366KB（107%）；
+   avif crf30 → 238KB（-30%）。验收看 avif/大源图，别用 webp 判断 worker 是否正常。
