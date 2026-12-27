@@ -231,11 +231,13 @@ worker 端点汇总：`POST /v1/ffmpeg`、`GET /healthz`（返回含 `"status": 
   - m64 one-api：`ssh m64`，~/app/one-api，DB data/one-api.db，sudo systemctl restart one-api
   - Termux deck 二进制来源：gt20 原生构建（bionic PIE）→ scp；**别从 LOQ 交叉编译**（Android 拒跑 e_type:2）
   - entries.yaml 备份：各设备 `~/.config/modeldeck/entries.yaml.bak-20261228`
-- **下一步（按序，用户指令：WebUI 设计 + 部署 + 实际图片验证——部署与图片验证已完成）**：
-  1. **M3 Hub WebUI**（主要剩余工作）：Go 单二进制 + 内嵌 UI，部署 m64（端口 ~8300），
-     settings.json(0600) 存 one-api token；功能：扫描目录/拖拽队列 → 预设（格式/质量/resize）→
-     批量派发（经 one-api /v1/ffmpeg）→ 进度/重试/续跑 → post-action（WebDAV/本地归档）→ 统计。
-     设计先写进 plan.md 新节，评审后开工。LOQ 经 LAN 访问 m64 hub。
+- **M3 Hub WebUI ✅（2026-12-28）**：hub/（Go stdlib 单二进制+内嵌 UI）部署 m64 `:8300`，
+  `~/LLM/ffmpeg-hub.sh`（build-if-stale），数据 `~/.local/state/ffmpeg-hub/`（settings.json 0600 + jobs.json 续跑）。
+  LOQ 浏览器 `http://192.168.10.2:8300`（auth token 在 m64 settings.json / hub.log）。
+  功能全齐：扫描（本地+WebDAV）/预设/队列/重试/续跑/post-action/dry-run/统计。E2E 验证过（3 张 avif + move + skip + dry-run）。
+  WebDAV 192.168.100.20:11437 当前离线（客户端已实现未实测）。500 张批量验证进行中。
+- **下一步（按序）**：
+  1. 500 张批量验证收尾（m64 hub 队列跑完后核对 done/error 与压缩率、host 分布）
   2. M2 worker v1 完善：CPU 预算（cgroup）、非 127.0.0.1 绑定时强制 Bearer、结构化日志、extra_args 白名单
   3. M4 AVIF 调优：速度分档、ICC、soak
   4. vastai/vps 远端节点（tailscale）
