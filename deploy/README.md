@@ -26,7 +26,7 @@ one-api (m64:3000) ──HTTP──> 各设备 modeldeck (:12688, Bearer DECK_TO
 | gt20 | Termux aarch64 8T | 同上（generic） | `ffmpeg` / 11450 | 默认 min(nproc,8) | FF-GT20 (id=103, weight 5, 192.168.100.242) | ✅ 已部署 |
 | lgv35 | Termux aarch64 6T | 同上（generic） | `ffmpeg` / 11450 | 默认；**SELinux: 新文件 `chcon --reference` 现有文件** | FF-LGV35 (id=104, weight 4, 192.168.100.252) | ✅ 已部署 |
 | mate10 | Termux aarch64 2T | 同上（generic） | `ffmpeg` / 11450 | 默认 | FF-MATE10 (id=105, weight 2, 192.168.100.22) | ✅ 已部署 |
-| vastai/vps | 租卡实例 | install 模板 | tailscale 暴露 | CPU 预算 50% + nice 10 | 临时渠道 | M5+ |
+| Instabox VPS | Debian 13, 4C/8G x86（租） | VPS 上 `~/LLM/ffmpeg-api-server.sh`（systemd 系统服务） | **无 modeldeck**：m64 ssh -L 隧道 11451→VPS:11450，渠道直连 worker | THREADS=4 + nice 10 | FF-Instabox (id=106, weight 8) | ✅ 已部署（详见 instabox-vps-skill.md） |
 
 全部设备 worker 均报告 host=FF-<DEV>（`FFMPEG_WORKER_NAME` entry env；Termux 主机名全是 localhost）。
 真实照片 E2E（2026-12-28）：12 次 webp 请求 6 节点全命中，输出与本地手动 ffmpeg 转档一致。
