@@ -1,0 +1,23 @@
+# LOQ modeldeck entry — append under `entries:` in ~/.config/modeldeck/entries.yaml
+# (back up entries.yaml before editing; reload via POST /api/config/reload)
+entries:
+  - id: ffmpeg
+    name: FFmpeg worker
+    aliases: [ffmpeg, ffmpeg-webp, ffmpeg-avif, ffmpeg-jpg, ffmpeg-png]
+    script: /home/roychong/LLM/ffmpeg-api-server.sh
+    mode: server
+    host: 127.0.0.1
+    port: 11450
+    ready:
+      type: http
+      path: /healthz
+      pattern: '"status": "ok"'
+      timeout: 60
+    placement: cpu
+    resources:
+      vram_mb: 0
+      ram_mb: 300
+    ttl: 180
+    tags:
+      - ffmpeg
+      - image
