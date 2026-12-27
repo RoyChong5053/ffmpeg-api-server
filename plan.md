@@ -238,6 +238,11 @@ worker 端点汇总：`POST /v1/ffmpeg`、`GET /healthz`（返回含 `"status": 
   LOQ 浏览器 `http://192.168.10.2:8300`（auth token 在 m64 settings.json / hub.log）。
   功能全齐：扫描（本地+WebDAV）/预设/队列/重试/续跑/post-action/dry-run/统计。E2E 验证过（3 张 avif + move + skip + dry-run）。
   WebDAV 192.168.100.20:11437 当前离线（客户端已实现未实测）。500 张批量验证进行中。
+- **VPS 云端节点 ✅（2026-12-28）**：Instabox VPS（Debian13 4C/8G）worker 以 systemd 系统服务运行（无 modeldeck），
+  m64 `systemd --user` ssh -L 隧道 11451→VPS:11450（Linger+Restart=always），渠道 FF-Instabox(id=106, w8)。
+  混合观察：VPS 最快（avif 1.7-2.5s / GT20 4.6s / LGV35 11s）→ 权重按吞吐份额设 8:5:2，复测分布吻合、0 错误。
+  知识文档 `instabox-vps-skill.md`（部署/运维/踩坑）。当前 one-api 启用渠道：GT20(w5)/LGV35(w2)/Instabox(w8)
+  （LOQ/M64/D3180/MATE10 渠道被用户关闭/移除；worker 仍在各设备待命）。
 - **下一步（按序）**：
   1. 500 张批量验证收尾（m64 hub 队列跑完后核对 done/error 与压缩率、host 分布）
   2. M2 worker v1 完善：CPU 预算（cgroup）、非 127.0.0.1 绑定时强制 Bearer、结构化日志、extra_args 白名单
@@ -318,3 +323,7 @@ custom：format(webp/avif/jpg/png) + quality + speed + resize(max_w/max_h) + str
   6 节点全命中且分布≈权重（LOQ 203/GT20 115/LGV35 85/D3180 42/MATE10 33/M64 22）；抽样全为有效 AVIF。
   过程中修 2 个 hub bug（单文件扫描漏 skip 检查 b58c841；浅层扫描把 fs.SkipDir 当致命错 015d5b3——
   由 move 测试产生的 .ffmpeg-processed/ 触发）。**M3 全部完成**；下一步 M2 worker v1 完善。
+- 2026-12-28：**Instabox VPS 云端节点上线**——worker 以 systemd 系统服务跑在 VPS（HOME=/data/home，无 modeldeck，
+  worker 直连）；m64 systemd --user ssh -L 隧道 11451→VPS:11450（Linger=yes 自恢复）；渠道 FF-Instabox(id=106, type50,
+  local_model)。混合观察 39 任务：VPS avif 1.7-2.5s 最快 > GT20 4.6s > LGV35 11s；权重按吞吐份额设 Instabox 8 /
+  GT20 5 / LGV35 2，复测 7/7/1 吻合、0 错误。产出 instabox-vps-skill.md + scripts/mixed_obs.py（commit e28347f）。
