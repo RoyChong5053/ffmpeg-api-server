@@ -248,3 +248,55 @@ worker 端点汇总：`POST /v1/ffmpeg`、`GET /healthz`（返回含 `"status": 
   worker 加 FFMPEG_WORKER_NAME（3a52330）；Termux 踩坑：交叉编译二进制 Android 拒跑 → gt20 原生 bionic PIE 二进制分发；
   entries.yaml 尾无换行坑（gt20）；6 渠道探活全过；真实照片 AbbeyGardens.jpg 12 连发 6 节点全命中、输出与手动 ffmpeg 一致。
   下一步：M3 Hub WebUI（设计→实现→部署 m64）。
+
+## 10. Hub WebUI 设计（M3，2026-12-28 定稿）
+
+**定位**：批量图片压缩编排层——扫描 → 队列 → 派发（经 one-api `/v1/ffmpeg`）→ 写回 → 统计。
+Go 单二进制 + 内嵌 UI（stdlib only，零第三方依赖），部署 m64 `0.0.0.0:8300`，LOQ 浏览器 LAN 访问。
+
+### 目录与运行
+```
+hub/
+  main.go      # 配置/鉴权/路由/静态内嵌
+  state.go     # Job 模型 + 预设 + jobs.json 原子持久化（续跑）
+  engine.go    # 队列（并发可调）、派发、重试退避、post-action、dry-run、统计
+  scan.go      # 本地 WalkDir / WebDAV PROPFIND 递归扫描
+  webdav.go    # WebDAV 客户端（get/put/move/delete/propfind，重试）
+  web/index.html  # 单文件 UI（vanilla JS，深色）
+```
+- 数据目录 `~/.local/state/ffmpeg-hub/`：`settings.json`(0600) + `jobs.json`（原子写：tmp+rename）
+- 重启续跑：加载 jobs.json，`running` → 重置 `pending`（HTTP 客户端已死，任务未完成）
+- 鉴权：所有 `/api/*` 要 `Authorization: Bearer <auth_token>`；首启自动生成 token 打印到日志；UI 登录存 localStorage
+- 部署：m64 构建运行（start 脚本 + nohup，service 化后补）；端口 8300
+
+### 预设（内置，映射 worker params；custom 可在 UI 覆盖）
+| 名称 | 格式 | quality | speed | 说明 |
+|---|---|---|---|---|
+| fast | webp | 75 | 6 | 快速无损观感 |
+| normal | webp | 85 | 6 | 对齐 media_compress_webp normal |
+| standard | avif | 28 | 4 | 对齐 media_compress normal crf28 |
+| archive | avif | 32 | 4 | 最小体积归档 |
+| quality | avif | 20 | 2 | 高质量 |
+| extreme | avif | 14 | 0 | 极限压缩（慢） |
+custom：format(webp/avif/jpg/png) + quality + speed + resize(max_w/max_h) + strip_meta
+
+### 作业流
+1. **扫描**：源 = 本地路径（m64 上）或 WebDAV 目录；扩展名白名单 jpg/jpeg/png/webp/avif/bmp/tif/tiff/heic；
+   输出镜像路径已存在 → `skipped`（basename 跳过，续跑友好）
+2. **入队**：勾选文件 + 预设 + 输出（本地 output_dir 镜像 / WebDAV 镜像路径）+ post-action + dry-run
+3. **执行**（并发 N=1-8 默认 4）：读源（WebDAV download / 本地 read）→ >20MB raw 拒（worker 上限）→
+   b64 → POST one-api（model=`ffmpeg-<fmt>`，timeout_sec=min(500, ...)，客户端 900s）→
+   失败重试 3 次退避 2s/8s/30s（编排层保证，one-api 渠道重试语义不可靠）→
+   解码输出 → 写目标（本地 mirror / WebDAV upload）→ post-action：
+   - keep：源不动；move：源 → `<源根>/.ffmpeg-processed/`；delete：删源（UI 需输入 DELETE 二次确认）
+4. **dry-run**：不派发，作业标记 done + 备注等价 ffmpeg 命令与目标路径（审计用）
+5. **统计**：done/total/error/skipped、总 in/out 字节与压缩率、rolling files/s、ETA、按 host 分布（响应 host 字段）
+
+### API
+`GET/PUT /api/settings`（token/pass 读取时掩码）· `POST /api/scan` · `GET /api/presets` ·
+`POST /api/jobs`（enqueue）· `GET /api/jobs`（列表+统计）· `POST /api/jobs/retry` ·
+`POST /api/jobs/clear` · `POST /api/queue`（pause/resume/cancel_pending）· `POST /api/webdav/test`
+
+### UI（单页）
+顶栏：连接状态（one-api/webdav）、并发、暂停/恢复 · 左栏：源+扫描+文件勾选+预设+输出+post-action+入队 ·
+主区：作业表（2s 轮询：状态/host/in→out/比率/耗时/错误/重试）· 底栏：统计条 · 设置 modal
