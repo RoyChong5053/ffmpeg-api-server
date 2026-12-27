@@ -183,7 +183,9 @@ worker 端点汇总：`POST /v1/ffmpeg`、`GET /healthz`（返回含 `"status": 
 - [x] 内嵌静态 UI，bind 0.0.0.0，m64 部署（:8300），LOQ 浏览器访问验证 200
 - [x] m64 真实照片 E2E：3 张 avif standard 全 done（FF-LOQ×2 + FF-D3180×1，61.7% 压缩率，输出有效 AVIF）；
   post_action=move 验证（源 → .ffmpeg-processed/）；output_exists 跳过（目录+单文件）；dry-run 命令渲染；settings.json 0600
-- [ ] 500 张真实照片批量验证（m64 ~/Pictures/wallpapers 有 2193 张可用）
+- [x] 500 张真实照片批量验证（2026-12-28）：500/500 done、0 错误；156.2MB → 95.9MB（61.4%，省 38.6%）；
+  host 分布 LOQ 203 / GT20 115 / LGV35 85 / D3180 42 / MATE10 33 / M64 22 ≈ 权重比；
+  抽样 9 张 file(1) 全为有效 AVIF；平均 0.29 张/s（并发 4，含弱机），~29 分钟跑完。产物在 m64 ~/compressed-test/（98MB，可删）
 
 ### M4 — AVIF 调优
 - [ ] 速度分档实测（snap cpu-used 6-8 / balanced 4-5 / max 0-2）、ICC 保留验证（照片偏色）、千张 soak（含杀进程续跑）
@@ -312,3 +314,7 @@ custom：format(webp/avif/jpg/png) + quality + speed + resize(max_w/max_h) + str
   部署：m64 ~/LLM/ffmpeg-hub.sh（build-if-stale），:8300，LOQ LAN 访问 200。
   E2E：m64 真实照片 3 张 avif 全 done（FF-LOQ×2+FF-D3180×1，61.7%，输出有效）；move/skip/dry-run 验证过；
   修 1 bug（单文件扫描漏 output_exists 检查，b58c841）。WebDAV 服务器 192.168.100.20:11437 离线，客户端未实测。
+- 2026-12-28：**M3 收尾——500 张批量验证通过**：m64 hub 队列 500/500 done、0 错误、156.2→95.9MB（61.4%）；
+  6 节点全命中且分布≈权重（LOQ 203/GT20 115/LGV35 85/D3180 42/MATE10 33/M64 22）；抽样全为有效 AVIF。
+  过程中修 2 个 hub bug（单文件扫描漏 skip 检查 b58c841；浅层扫描把 fs.SkipDir 当致命错 015d5b3——
+  由 move 测试产生的 .ffmpeg-processed/ 触发）。**M3 全部完成**；下一步 M2 worker v1 完善。
