@@ -111,6 +111,11 @@ func singleItemLocal(p string, outRoot string, params Params) ([]ScanItem, error
 	it := ScanItem{Source: p, Name: fi.Name(), Size: fi.Size()}
 	it.Stem = strings.TrimSuffix(fi.Name(), filepath.Ext(fi.Name()))
 	it.OutPath = mirrorLocalPath(outRoot, ".", it.Stem, params.extFor())
+	if outRoot != "" {
+		if _, err := os.Stat(it.OutPath); err == nil {
+			it.Skipped, it.SkipWhy = true, "output_exists"
+		}
+	}
 	if it.Size > maxInputRaw {
 		it.Skipped, it.SkipWhy = true, "too_large"
 	}
