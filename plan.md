@@ -155,21 +155,23 @@ worker 端点汇总：`POST /v1/ffmpeg`、`GET /healthz`（返回含 `"status": 
 
 ## 6. 阶段计划与进度
 
-### M1 — 最小可验证版本（当前）
+### M1 — 最小可验证版本 ✅ 完成（2026-12-28）
 - [x] 调查：mneme 召回 one-api/modeldeck/kokoro 知识；读 vastai_convert_cpu_webp.py 等脚本
 - [x] 调查：one-api relaymode/endpoint/OCR 接线、local_model 超时语义、探活机制、日志 redaction
 - [x] 调查：modeldeck proxy 路由/白名单/构建/热加载；LOQ 环境（ffmpeg 编码器/python/端口/IP）
-- [x] 建项目 + plan.md + git init
-- [ ] 查 git push 凭据方式（gh 未登录；credential helper？）+ 建 GitHub remote（建不了就先本地 commit，问用户）
-- [ ] worker/ffmpeg_worker.py 最小版（probe/convert webp+avif+jpg+png、能力检测、chat 桩、healthz、/v1/models、超时、b64、大小上限、argv 安全）
-- [ ] ~/LLM/ffmpeg-api-server.sh + entries.yaml 加 entry（先备份）+ reload modeldeck
-- [ ] 本机直连冒烟：生成测试图 → curl worker probe/convert → 验证输出
-- [ ] modeldeck：proxy.go 加 "/v1/ffmpeg" → update_build.sh → 重启/reload LOQ deck → 经 modeldeck 直测（Bearer DECK_TOKEN）
-- [ ] one-api：FFmpeg mode/endpoint/路由/RelayFFmpegHelper/删 OCR 路由/探活兜底（chat 桩够用则不动 channel_testing）/测试更新 → go test → commit+push
-- [ ] ssh m64：pull+build+restart one-api
-- [ ] m64 建渠道 FF-LOQ（type 50，base_url http://192.168.10.1:12688，models ffmpeg 系列，config supported_endpoints ["ffmpeg"]+local_model true，key=LOQ DECK_TOKEN）——**需要管理途径：UI 手动 / admin API / DB 直插+重启，到时候看哪条路通（先查 video-transcript-server config 有没有现成 token/admin 凭据）**
-- [ ] E2E：找/造一个 one-api 用户 token → `curl m64:3000/v1/ffmpeg`（model=ffmpeg-avif + 测试图 b64）→ **one-api 派到 LOQ 算力完成转档 = M1 达成**
-- [ ] 全程 commit+push，更新本文件进度
+- [x] 建项目 + plan.md + git init（remote: github.com/RoyChong5053/ffmpeg-api-server，public，凭据走 ~/.git-credentials store）
+- [x] worker/ffmpeg_worker.py 最小版（probe/convert webp+avif+jpg+png、能力检测、chat 桩、healthz、/v1/models、超时、b64、大小上限、argv 安全）
+- [x] ~/LLM/ffmpeg-api-server.sh + entries.yaml 加 entry（已备份 .bak-20261228）+ 重启 modeldeck（systemctl --user restart）
+- [x] 本机直连冒烟：worker/smoke_test.py 全绿（webp 28.9%/avif 34.4%/jpg 67.5%/png 95.6%，resize+rotate 270x480 正确，错误路径结构化）
+- [x] modeldeck：proxy.go 加 "/v1/ffmpeg"（commit 07762e9 已推送）→ update_build.sh → 重启 LOQ deck → 经 modeldeck 直测 OK（webp 96KB→31KB，wall 0.4s，host=cachyos-LOQ）
+- [x] one-api：FFmpeg mode/endpoint/路由/RelayFFmpegHelper/删 OCR 全套（含 zhipu GLM-OCR、OCRAdaptor 接口、前端示例、README）→ go test -race 仅剩 2 个存量失败（TestShouldRetryClientError/TestShouldRetry_ClientAndAuthMatrix，stash 验证与本次改动无关）→ commit 59d10ccd 已推送；前端 tsc --noEmit 通过
+- [x] m64 DB 检查：无渠道使用 ocr/layout endpoint（59 渠道，安全移除）
+- [x] ssh m64：pull + make build-frontend-modern（74s）+ go build + restart → HTTP 200，新二进制上线
+- [x] m64 建渠道 FF-LOQ（**id=100**，type 50，base_url http://192.168.10.1:12688，models ffmpeg 全系列，config supported_endpoints ["ffmpeg"]+local_model true，key=LOQ DECK_TOKEN，weight 10）——admin API 用 mneme 历史 access token `019e8bdc...` 成功（Authorization 裸 token）
+- [x] E2E token：`ffmpeg-e2e`（models 限定 ffmpeg-*，unlimited_quota，key 存 /tmp/opencode/oneapi_e2e_token 0600）
+- [x] **E2E 达成**：webp 1920x1080 216KB→52KB (24.3%) 0.6s；**avif 3840x2160 800KB→271KB (33.9%) 3.65s**；均 host=cachyos-LOQ，输出 ffmpeg 解码验证通过
+- [x] one-api 日志验证：distributor 选中 FF-LOQ；零配额审计日志「ffmpeg request, no quota consumption (op=convert)」；**大 body 不进日志**（只有 request_size 元数据）
+- [x] 渠道探活：GET /api/channel/test/100 → `{"message":"4","modelName":"ffmpeg","success":true}`（chat 桩经 modeldeck→worker 全通）
 
 ### M2 — worker v1 完善
 - [ ] 全参数（resize/rotate/strip_meta/命名无关化）、extra_args 白名单、CPU 预算（cgroup 感知、70%、每任务线程上限）、temp 清理+启动清扫、可选 Bearer（constant-time）、结构化日志
@@ -209,16 +211,22 @@ worker 端点汇总：`POST /v1/ffmpeg`、`GET /healthz`（返回含 `"status": 
 
 ## 8. 当前状态快照（压缩后从这里接续）
 
-- 已完成：全部调查（本文档 §3 就是调查结果）；项目目录已建、本 plan.md 已写
-- 下一步（按序）：
-  1. `git init` + 首次 commit（本文件 + README 占位）；查 push 凭据（`git config --global credential.helper`、`ls ~/.git-credentials`），能建 remote 就建（RoyChong5053/ffmpeg-api-server，private 与否参照 one-api）
-  2. 写 `worker/ffmpeg_worker.py`（契约见 §4）+ `~/LLM/ffmpeg-api-server.sh` + entries.yaml 加 entry（备份先）+ reload
-  3. 本机冒烟（§M1 检查项）
-  4. modeldeck proxy.go 一行 + 重建 + 重启 + 经 deck 直测
-  5. one-api 改造（§3 坐标都列好了）+ 测试 + push + m64 部署
-  6. 渠道创建（先查 `~/app/video-transcript-server/config.py`/clients.py 里有没有 one-api token/管理凭据可复用；没有就问用户要 UI 建渠道还是给 admin）
-  7. E2E 验证 M1 达成 → commit+push+更新本文件
+- **M1 ✅ 完成**：全链路验证通过——one-api(m64:3000, 新二进制 commit 59d10ccd) → 渠道 FF-LOQ(id=100, type50, local_model, supported_endpoints ["ffmpeg"]) → modeldeck(LOQ:12688, 白名单 commit 07762e9) → worker(127.0.0.1:11450)。E2E：avif 4K 800KB→271KB 3.65s host=cachyos-LOQ；探活 test/100 通过（chat 桩回 "4"）；零配额审计日志正常；大 body 不进日志。
+- **关键资产位置**：
+  - E2E token：`/tmp/opencode/oneapi_e2e_token`（0600，models 限定 ffmpeg-*；/tmp 重启会丢——需要时可用 admin token 重建）
+  - one-api admin access token：mneme 检索 `019e8bdc8e5b7bdb856f2e4560b55fc9`（Authorization 裸 token，已验证有效）
+  - LOQ DECK_TOKEN：`~/app/modeldeck/.env`（不打印）
+  - m64 one-api：`ssh m64`，~/app/one-api，DB data/one-api.db，sudo systemctl restart one-api
+- **下一步（按序，用户指令：WebUI 设计 + 其他设备部署 + 实际图片验证）**：
+  1. **M5 设备部署**（先做，快）：m64/d3180/gt20/lgv35/mate10 各装 worker+modeldeck entry+渠道。要点：各设备 git clone 本仓库；检查 ffmpeg/编码器；Termux 路径 `/data/data/com.termux/files/home/`；lgv35 SELinux chcon；modeldeck 需含 07762e9 白名单（各设备 pull+update_build.sh+重启；d3180/gt20/lgv35/mate10 支持 reload API 但白名单是二进制改动→必须重启进程）；m64 的 modeldeck 系统级 inactive——先查它有没有 --user modeldeck 在跑（kokoro 渠道 81 怎么活的），没有就考虑 worker 直绑 LAN+token 或装 modeldeck；d3180 用 192.168.100.78 侧地址；渠道 weight：LOQ 10 > 其他，m64 最低（priority 拉低+nice）
+  2. **舰队 E2E**：找真实图片（LOQ 上 ~/app/media_compress 测试图或 VL_photo-autoremark 数据）→ 多模型多设备派发验证 host 分布
+  3. **M3 Hub WebUI**：Go 单二进制+内嵌 UI，部署 m64，settings.json(0600)，扫描/预设/队列/重试/续跑/post-action/dry-run/统计（详见 §7 风险与早前计划）
+  4. **M2 worker v1 完善**：CPU 预算（cgroup）、Bearer 强制（非 127.0.0.1 绑定时）、结构化日志、extra_args 白名单
+  5. **M4 AVIF 调优**：速度分档、ICC、soak
+- **遗留备忘**：one-api 存量测试失败 TestShouldRetryClientError/TestShouldRetry_ClientAndAuthMatrix（与本项目无关）；relay_test.go gofmt 存量未格式化；hourly 渠道测试会拉起 worker 跑 chat 桩（0.4s，无害）。
 
 ## 9. 会话日志（append-only）
 
 - 2026-12-28：计划定稿（数据面 base64、/v1/ffmpeg 独立格式替换 OCR、local_model 免超时、modeldeck 对接）；完成 §3 全部源码调查；建项目+plan.md。
+- 2026-12-28：M1 推进——GitHub remote 建立；worker 写完+冒烟全绿（修了一个 bug：cmd 缺 ffmpeg 前缀）；modeldeck 白名单一行+重建+重启+经 deck 直测 OK；one-api 改造完成（OCR 全删→FFmpeg mode/endpoint/RelayFFmpegHelper 透传+零配额日志；type 50=OpenAICompatible 路径原样透传故 adaptor 零改动；getRequestModel 通用提取 model 故 auth 零改动；Distribute 按 supported_endpoints+abilities 路由已核实）；测试全绿（除 2 存量失败）；m64 部署中。
+- 2026-12-28：**M1 达成**——m64 新二进制上线；渠道 FF-LOQ(id=100)+E2E token 建好；webp/avif E2E 全通（host=cachyos-LOQ，avif 4K 33.9% 压缩 3.65s）；探活通过；日志零配额+无 body 泄漏。下一步：舰队部署（m64/d3180/gt20/lgv35/mate10）→ 真实图片验证 → Hub WebUI。

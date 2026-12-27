@@ -1,0 +1,16 @@
+{
+  "_comment": "one-api channel template for an ffmpeg worker via modeldeck. Create via UI or POST /api/channel/ with an admin access token (Authorization: <access_token> header, no Bearer). Fill <DEVICE_DECK_TOKEN> from the device's ~/app/modeldeck/.env (or ~/modeldeck/.env). NEVER commit real tokens.",
+  "name": "FF-LOQ",
+  "type": 50,
+  "base_url": "http://192.168.10.1:12688",
+  "models": "ffmpeg,ffmpeg-webp,ffmpeg-avif,ffmpeg-jpg,ffmpeg-png",
+  "group": "default",
+  "model_mapping": "{}",
+  "key": "<DEVICE_DECK_TOKEN>",
+  "config": "{\"auth_type\":\"personal_access_token\",\"api_format\":\"chat_completion\",\"supported_endpoints\":[\"ffmpeg\"],\"local_model\":true}",
+  "status": 1,
+  "weight": 10,
+  "priority": 0,
+  "tag": "ffmpeg",
+  "description": "LOQ Ryzen 7435HS 16T via modeldeck:12688; local_model = no relay timeout cap; worker self-kills at 500s"
+}
