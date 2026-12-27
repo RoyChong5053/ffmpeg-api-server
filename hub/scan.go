@@ -42,16 +42,15 @@ func scanLocal(root string, recursive bool, outRoot string, params Params) ([]Sc
 	var items []ScanItem
 	walk := filepath.WalkDir
 	if !recursive {
+		// shallow walk: no recursion, so fs.SkipDir from the callback just
+		// means "skip this entry" (hidden dirs etc.) — never fatal.
 		walk = func(root string, fn fs.WalkDirFunc) error {
 			entries, err := os.ReadDir(root)
 			if err != nil {
 				return fn(root, nil, err)
 			}
-			if err := fn(root, &dirEntry{d: true}, nil); err != nil {
-				return err
-			}
 			for _, e := range entries {
-				if err := fn(filepath.Join(root, e.Name()), e, nil); err != nil {
+				if err := fn(filepath.Join(root, e.Name()), e, nil); err != nil && err != fs.SkipDir {
 					return err
 				}
 			}
@@ -131,14 +130,6 @@ func mirrorLocalPath(outRoot, relDir, stem, ext string) string {
 	}
 	return filepath.Join(outRoot, relDir, stem+ext)
 }
-
-// dirEntry/toFS adapt os.DirEntry for the non-recursive walker.
-type dirEntry struct{ d bool }
-
-func (e *dirEntry) Name() string               { return "" }
-func (e *dirEntry) IsDir() bool                { return e.d }
-func (e *dirEntry) Type() fs.FileMode          { return fs.ModeDir }
-func (e *dirEntry) Info() (fs.FileInfo, error) { return nil, fs.ErrNotExist }
 
 // scanWebDAV lists a dav directory (recursively by default) and resolves
 // mirror output paths under webdavOutRoot.
