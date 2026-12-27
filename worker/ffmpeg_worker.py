@@ -68,7 +68,9 @@ FORMATS = {
 }
 
 START_TIME = time.time()
-HOSTNAME = socket.gethostname()
+# Termux devices all report hostname "localhost"; the fleet entry sets
+# FFMPEG_WORKER_NAME=FF-<DEV> so responses/logs identify the compute node.
+HOSTNAME = os.environ.get("FFMPEG_WORKER_NAME", "") or socket.gethostname()
 
 
 def detect_encoders():
