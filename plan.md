@@ -1,0 +1,224 @@
+# ffmpeg-api-server 计划与进度
+
+> 目标：把家里/租来的机器变成「图片转档算力大军」——worker 伪装成 one-api 渠道，
+> one-api 负责调度/重试/降级，前端 WebUI 负责批量任务。图片 base64 纯 API 分发（v1 不做视频）。
+> 运行模式完全参照 kokoro-tts-server / audio8-asr-server 的既有先例。
+
+最后更新：2026-12-28（M1 开工）
+
+---
+
+## 1. 已定决策（用户拍板，别再翻案）
+
+| 决策点 | 结论 |
+|---|---|
+| 数据面 | **base64 纯 API**：hub 读文件→b64 塞进请求→worker 转换→b64 回传→hub 写回。worker 完全无状态、零凭据、只绑 127.0.0.1 |
+| one-api 接入 | **不用 chat completion 伪装**。把 `/api/paas/v4/layout_parsing`（OCR，已过时）入口**替换**为 `/v1/ffmpeg`，独立 API 格式（新 relaymode `FFmpeg` + 新 endpoint `ffmpeg`） |
+| 超时 | 渠道勾 **local_model: true** → `LocalRelayTimeout`（默认 0=无上限）→ **不动 m64 的 RELAY_TIMEOUT=120 等全局设定**。worker 自杀线默认 500s，hub 客户端 900s + 3 次退避重试（编排层重试，audio8 验证过的模式） |
+| worker 技术栈 | **Python stdlib 单文件**（ThreadingHTTPServer + subprocess ffmpeg），零 pip 依赖 |
+| 算力调度 | modeldeck 按需拉起 worker（`~/LLM/ffmpeg-api-server.sh`，ttl 保温），one-api 渠道 base_url 指向各设备 modeldeck :12688 |
+| hub | Go 单二进制 + 内嵌 WebUI，部署 m64，bind 0.0.0.0，LOQ 浏览器访问 `http://192.168.10.2:<port>` |
+| 视频 | v1 不做（base64 下 GB 视频不现实）；将来需另设数据面（hub 发短时效 URL worker 自取），P5 再议 |
+| 细节授权 | 用户授权我自己拿主意，不行再改；**勤 commit** 做好版本控制 |
+
+## 2. 架构
+
+```
+┌─────────────────────┐   ①扫描/读写(WebDAV或本地)   ┌──────────────┐
+│ Hub WebUI (m64, Go)  │<──────────────────────────>│ WebDAV/本地盘  │
+│ 读图→b64→POST /v1/ffmpeg                       └──────────────┘
+│ 收结果→写回+状态表
+└──────────┬──────────┘
+           │ ② one-api token（用户级）
+           ▼
+   one-api (m64:3000)  Distribute: endpoint过滤(supported_endpoints=["ffmpeg"])
+           │           + 模型abilities(model=能力标签) + weight/priority
+           │ ③ 渠道 local_model → 无超时上限；body 原样透传
+           ▼
+   各设备 modeldeck (:12688, Bearer DECK_TOKEN)
+           │ ④ ByModel(model/alias) 找 entry → 按需拉起脚本 → 反代
+           ▼
+   ffmpeg worker (127.0.0.1:11450, ~/LLM/ffmpeg-api-server.sh)
+   解b64 → ffmpeg 转档 → 回b64 + 统计
+```
+
+模型名 = 能力标签：`ffmpeg`（万能）、`ffmpeg-webp`、`ffmpeg-avif`、`ffmpeg-jpg`、`ffmpeg-png`。
+worker 启动检测编码器决定支持哪些；各设备 modeldeck entry 的 aliases 只写自己会做的；
+one-api 渠道 models 字段同。termux 手机大概率只有 webp → 只接 webp 活。
+
+## 3. 已核实的源码事实（别再重新调查）
+
+### one-api（~/app/one-api，fork，main 分支干净，remote github.com/RoyChong5053/one-api.git）
+- 路由：`router/relay.go:136-139` = `/api/paas/v4` group + `POST /layout_parsing` → `controller.Relay`（要删）；`/v1` group 带全套中间件（TokenAuth/Distribute/限流/panic recover）
+- mode 判定：`relay/relaymode/helper.go GetByPath()`；常量在 `define.go`（OCR 是 iota 末位，**原位改名 FFmpeg 编号不变**）；`String()` 加 "ffmpeg"
+- dispatch：`controller/relay.go:60-61` `case relaymode.OCR: RelayOCRHelper(c)` → 加 `case relaymode.FFmpeg`
+- endpoint 体系：`relay/channeltype/endpoints.go` — `EndpointOCR`(L31)、`AllEndpoints()`(L60)、Zhipu 默认 endpoints 含 OCR(L219)。渠道 config `supported_endpoints:["ffmpeg"]` 优先于类型默认（`middleware/distributor.go:147-166` 过滤候选渠道）
+- 转发模板：`relay/controller/ocr.go` `RelayOCRHelper`（完整配额/审计/错误处理管线）→ 照抄做瘦身版 `ffmpeg.go`：只解析 `model` 字段（mapping+路由用），**body 原样透传**，ratio=0 零扣费，保留日志
+- adaptor URL：zhipu 的例子 `relay/adaptor/zhipu/adaptor.go:44` `case relaymode.OCR` → GetRequestURL。需要确认 type=50 渠道用哪个 adaptor（还没查到常量定义，grep "Custom =|OpenAICompatible =" 没中，待办）
+- 探活：`controller/channel_testing.go:87-131` endpoint 感知（custom endpoints 里有 rerank/embedding/audio 就走专属 test，否则落回 ChatCompletions "2+2=?"）。**M1 对策：worker 加 5 行 chat 桩**即可通过探活；正经 `testFFmpegChannel`(op:probe) 留后续 commit
+- 超时：`relay/adaptor/common.go:56-78` 优先级 = 渠道 `relay_timeout_sec` > rerank/embedding 专属 > **LocalModel→`LocalRelayTimeout`** > 全局 `RelayTimeout`；`common/config/config.go:774` `LOCAL_RELAY_TIMEOUT` 默认 **0=无上限** ✅ 用户判断正确
+- local profile 代价：`model/local_profile.go:42-50` LocalModel=true → 失败不 suspend/不计数/不 stream-buffer（慢任务不被误杀✅；死渠道不会因 relay 失败自动禁用→靠每小时探活+LAN 监督器兜底）
+- 日志安全：`relay/controller/debug_logging.go` 已有 `sanitizeRequestBodyForLogging`（截断+**base64 redaction**）→ 大图不会撑爆日志表 ✅
+- 部署流程（AGENTS.md）：本地改→push→`ssh m64`→pull→`CGO_ENABLED=1 go build -trimpath -ldflags "-s -w" -o build/bin/one-api .`（前端改动先 `make build-frontend-modern`）→`sudo systemctl restart one-api`；部署前 `go test -race ./...`；secret 不进日志/commit；constant-time 比较
+- m64 现状：one-api `systemctl is-active` = **active**；m64 modeldeck 系统级 = inactive（可能是 --user 服务，待确认）；m64 .env 有 RELAY_TIMEOUT=120/RETRY_TIMES=3/DEFAULT_MAX_TOKEN=32768（都不动）
+- 渠道先例（type=50，kokoro 部署 README）：`{"auth_type":"personal_access_token","api_format":"chat_completion","supported_endpoints":["audio_speech"],"relay_timeout_sec":120}`，base_url 不带 /v1（如 `http://192.168.10.1:12688`），key=该设备 DECK_TOKEN，channel type 50。ffmpeg 渠道 config 用 `{"auth_type":"personal_access_token","api_format":"chat_completion","supported_endpoints":["ffmpeg"],"local_model":true}`（api_format 对 passthrough 可能无关紧要，照抄再调）
+
+### modeldeck（~/app/modeldeck，Go）
+- 代理：`internal/proxy/proxy.go` — `standardPOST` 白名单(L84-99，**要加 `"/v1/ffmpeg": true`，一行**)；`ServeHTTP` 分发；`handleModel`：extractModel（**X-Deck-Model header 优先→不缓冲 body**；其次 ?model=；再 JSON body 缓冲≤`maxJSONBody=32MB`(L26)；再 multipart≤512MB）→ `reg.ByModel(model)`（entry id 或 alias）→ `sch.Acquire`（调度/ttl/max_inflight）→ 可选 model 改写 → ReverseProxy 到 `e.BaseURL()`，**路径原样保留**（worker 自己实现 /v1/ffmpeg）
+- `deck_busy` 503 语义：one-api 当容量信号处理（failover 不罚分）——L180-203
+- `/v1/models` 列出所有 entry id+aliases（ffmpeg entry 加上后自动出现）
+- 构建：`./update_build.sh`（gofmt 检查+vet+`CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o deck ./cmd/deck`+validate）
+- LOQ 运行中：`deck serve -config ~/.config/modeldeck/entries.yaml`（PID 2471，listen 0.0.0.0:12688，token 空=用 DECK_TOKEN env）
+- 热加载：`POST /api/config/reload` Bearer DECK_TOKEN（LOQ/gt20/lgv35/mate10/d3180 支持；**m64 旧版不支持→`systemctl --user restart modeldeck`**）
+- DECK_TOKEN：LOQ 在 `~/app/modeldeck/.env`；其它设备 `~/modeldeck/.env`。**绝不打印**
+- entries.yaml schema 实例（qwen3-asr-0-6b）：id/name/aliases[]/script/mode: server/host/port/upstream_model/ready{type: http,path,pattern,seconds,timeout}/ttl/placement/resources{vram_mb,ram_mb}/tags[]；可选 tier/on_no_fit/evict_others/manual_resources/max_inflight
+- 改 entries.yaml 前先备份 `.bak-YYYYMMDD`（惯例）
+
+### LOQ 本机（192.168.10.1）
+- ffmpeg **n9.1**：libaom-av1 ✅ librav1e ✅ libsvtav1 ✅ av1_nvenc ✅(RTX 4060) libwebp ✅ libwebp_anim ✅ mjpeg ✅ png ✅（AVIF 用 libaom-av1，media_compress.py 已验证的命令：`-c:v libaom-av1 -crf N -b:v 0 -cpu-used M -row-mt 1 -threads 0 out.avif`，扩展名自动选 avif muxer）
+- Python 3.14.10（stdlib worker 无依赖问题）
+- `~/LLM/` = modeldeck 脚本目录（kokoro-tts.sh/audio8-asr.sh 等，模式：`cd 项目目录; exec [nice -n 10] python server --host 127.0.0.1 --port XXXX "$@"`）
+- 端口占用：11435-11446(tts/asr/edge)、11537(jina-rerank)、12688(modeldeck)、12888(gemma-rp) → **worker 用 11450**
+- gh CLI **未登录**（github push 靠什么待查：git credential helper？）
+
+### 设备清单（~/.ssh/config 已确认）
+| 设备 | 地址 | 用户/端口 | 备注 |
+|---|---|---|---|
+| m64 | 192.168.10.2（Wi-Fi 192.168.100.78） | roychong:22 | Dell M6400 Core2 Duo 2T，one-api+mneme 控制面，**最低权重+nice**；d3180 直达不了 192.168.10.2，要用 100.78 |
+| d3180 | 192.168.100.38 | roychong:22 | Kali，Celeron N3060 2T，kokoro 用 nice 10 + threads 2 |
+| gt20 | 192.168.100.242 | u0_a325:8022 | Termux aarch64 8T |
+| lgv35 | 192.168.100.252 | u0_a185:8022 | Termux aarch64 8T，**SELinux 要 chcon --reference 拷贝现有文件属性** |
+| mate10 | 192.168.100.22 | u0_a206:8022 | Termux aarch64 4T（cpuset 锁 4 核） |
+| vastai | 187.202.157.186:50881 | root | 租卡实例，P4 用 tailscale 接入 |
+
+Termux 项目路径惯例：`/data/data/com.termux/files/home/<proj>`；d3180 kokoro 在 `/mnt/sdcard/app/`（ffmpeg 是否装了待查）。
+
+## 4. `/v1/ffmpeg` API 契约（v1）
+
+请求（JSON，one-api 原样透传给 worker；`model` 用于路由）：
+```jsonc
+{
+  "model": "ffmpeg-avif",            // 能力标签
+  "v": 1,
+  "op": "convert",                    // convert | probe
+  "job_id": "uuid",
+  "input":  {"name": "IMG_001.jpg", "data_b64": "..."},   // 原始 ≤20MB（modeldeck 缓冲路径 32MB 上限的安全余量）
+  "params": {
+    "format": "avif",                 // webp|avif|jpg|png
+    "quality": 28,                    // 语义随 format：avif=CRF(0-63) webp=q(0-100) jpg=q(1-100→q:v 31-2) png=level(0-100→0-9?)
+    "speed": 4,                       // avif: cpu-used(0-8, 越大越快)；webp: compression_level(0-6)
+    "resize": {"max_w": 3840, "max_h": 2160, "upscale": false},
+    "rotate": 0,                      // 0|90|180|270
+    "strip_meta": true,
+    "extra_args": []                  // 白名单过滤（v1 可先拒绝非空）
+  },
+  "timeout_sec": 500                  // worker 自杀线
+}
+```
+响应（worker→hub，透传）：
+```jsonc
+{
+  "status": "ok",                     // ok | error | unsupported_encoder
+  "host": "loq", "encoder": "libaom-av1",
+  "output": {"name": "IMG_001.avif", "data_b64": "..."},
+  "in_bytes": 4200000, "out_bytes": 380000,
+  "elapsed_ms": 23400,
+  "ffmpeg_cmd": "ffmpeg -hide_banner ...",   // 脱敏
+  "error": null
+}
+```
+`op:"probe"` → `{"status":"ok","host":...,"ffmpeg_version":"n9.1","encoders":[...],"models":["ffmpeg-webp","ffmpeg-avif",...],"cores":16}`（渠道探活/hub 状态页共用）。
+
+worker 端点汇总：`POST /v1/ffmpeg`、`GET /healthz`（返回含 `"status": "ok"`，命中 modeldeck ready pattern）、`GET /v1/models`（OpenAI 形状能力清单）、`POST /v1/chat/completions`（**桩**：M1 让 one-api 探活通过，返回合法 completion）。
+
+## 5. 组件清单与文件布局
+
+```
+~/app/ffmpeg-api-server/          # 本仓库（git）
+├── plan.md                       # 本文件（每完成一部分就更新+commit）
+├── README.md
+├── worker/
+│   ├── ffmpeg_worker.py          # Python stdlib 单文件 worker
+│   └── smoke_test.sh             # 本机直连 worker 的冒烟测试
+├── deploy/
+│   ├── README.md                 # 各设备部署步骤（仿 kokoro-tts-server/deploy）
+│   ├── devices/loq/ffmpeg-api-server.sh + modeldeck-entry.yaml
+│   ├── devices/{m64,d3180,gt20,lgv35,mate10}/...   # P4 逐个补
+│   └── one-api/ffmpeg-channel.template.json        # 渠道模板（key 占位符）
+├── scripts/
+│   └── e2e_test.sh               # 透过 one-api 的端到端测试（token 从环境/文件读，不入库）
+└── hub/                          # P2：Go WebUI（届时建）
+```
+- `~/LLM/ffmpeg-api-server.sh`：modeldeck 启动脚本（内容同 deploy/devices/loq/ 的副本）
+- one-api 侧改动全部在 `~/app/one-api` 仓库内（独立 commit）
+- modeldeck 侧改动（proxy.go 一行）在 `~/app/modeldeck` 仓库内（独立 commit）
+
+## 6. 阶段计划与进度
+
+### M1 — 最小可验证版本（当前）
+- [x] 调查：mneme 召回 one-api/modeldeck/kokoro 知识；读 vastai_convert_cpu_webp.py 等脚本
+- [x] 调查：one-api relaymode/endpoint/OCR 接线、local_model 超时语义、探活机制、日志 redaction
+- [x] 调查：modeldeck proxy 路由/白名单/构建/热加载；LOQ 环境（ffmpeg 编码器/python/端口/IP）
+- [x] 建项目 + plan.md + git init
+- [ ] 查 git push 凭据方式（gh 未登录；credential helper？）+ 建 GitHub remote（建不了就先本地 commit，问用户）
+- [ ] worker/ffmpeg_worker.py 最小版（probe/convert webp+avif+jpg+png、能力检测、chat 桩、healthz、/v1/models、超时、b64、大小上限、argv 安全）
+- [ ] ~/LLM/ffmpeg-api-server.sh + entries.yaml 加 entry（先备份）+ reload modeldeck
+- [ ] 本机直连冒烟：生成测试图 → curl worker probe/convert → 验证输出
+- [ ] modeldeck：proxy.go 加 "/v1/ffmpeg" → update_build.sh → 重启/reload LOQ deck → 经 modeldeck 直测（Bearer DECK_TOKEN）
+- [ ] one-api：FFmpeg mode/endpoint/路由/RelayFFmpegHelper/删 OCR 路由/探活兜底（chat 桩够用则不动 channel_testing）/测试更新 → go test → commit+push
+- [ ] ssh m64：pull+build+restart one-api
+- [ ] m64 建渠道 FF-LOQ（type 50，base_url http://192.168.10.1:12688，models ffmpeg 系列，config supported_endpoints ["ffmpeg"]+local_model true，key=LOQ DECK_TOKEN）——**需要管理途径：UI 手动 / admin API / DB 直插+重启，到时候看哪条路通（先查 video-transcript-server config 有没有现成 token/admin 凭据）**
+- [ ] E2E：找/造一个 one-api 用户 token → `curl m64:3000/v1/ffmpeg`（model=ffmpeg-avif + 测试图 b64）→ **one-api 派到 LOQ 算力完成转档 = M1 达成**
+- [ ] 全程 commit+push，更新本文件进度
+
+### M2 — worker v1 完善
+- [ ] 全参数（resize/rotate/strip_meta/命名无关化）、extra_args 白名单、CPU 预算（cgroup 感知、70%、每任务线程上限）、temp 清理+启动清扫、可选 Bearer（constant-time）、结构化日志
+- [ ] 部署 m64（低权重+nice）→ 双渠道分流验证
+
+### M3 — Hub WebUI（Go）
+- [ ] settings.json(0600)/扫描(WebDAV PROPFIND+basename 跳过 / 本地路径)/预设(archive/standard/fast/normal/quality/extreme+自定义)/队列(并发 4-8)/状态表/重试(3 退避)/续跑/post-action(保留/移动/删除+二次确认)/dry-run(显示 ffmpeg 命令)/统计(压缩率/files/s/ETA/按 host)
+- [ ] 内嵌静态 UI，bind 0.0.0.0，m64 部署，LOQ 浏览器访问
+- [ ] 500 张真实照片批量验证
+
+### M4 — AVIF 调优
+- [ ] 速度分档实测（snap cpu-used 6-8 / balanced 4-5 / max 0-2）、ICC 保留验证（照片偏色）、千张 soak（含杀进程续跑）
+
+### M5 — 舰队 + 远端
+- [ ] d3180/gt20/lgv35/mate10 部署（termux 路径/SELinux chcon/nice/线程数按 kokoro 经验）
+- [ ] weight/priority 配方（LOQ 高、m64 最低、手机低）；实际图片批量验证
+- [ ] vastai/vps：tailscale → 渠道模板；（备选 CF quick tunnel，URL 漂移注意）
+- [ ] 可选：worker 启动自动注册渠道；one-api 正经 testFFmpegChannel(op:probe)；X-Deck-Model header 透传（免 modeldeck 缓冲大 body）；maxJSONBody 提升
+
+### P5 — 未来
+- 视频数据面（签名 URL 自取）、HEIC 输出、Windows worker、mneme 记录批次结果
+
+## 7. 风险清单（带状态的）
+
+1. ~~WebDAV 凭据进日志~~ → base64 模式 job 零凭据，消失
+2. 慢任务被掐 → local_model 无上限（已核实）；worker 500s 自杀线守时
+3. local profile 死渠道不自动 disable → 每小时 chat 桩探活只证「modeldeck 活着」不证 ffmpeg 活 → M5 加 op:probe 探活；hub 重试兜底
+4. one-api 对 local_model 渠道的重试语义未实测 → hub 层 3 次退避重试是保证
+5. **modeldeck 32MB JSON 缓冲上限**：v1 强制入图 ≤20MB（b64 ~27MB）；超限 worker/modeldeck 会干净报错不损坏数据；M5 用 X-Deck-Model header 或提上限
+6. one-api 重启打断长任务 → drain + hub 重试
+7. OCR 移除波及测试/前端 → 先查 m64 DB 有无 ocr 渠道在用；`go test -race ./...` 全绿再部署；前端 curl 示例 cosmetic 后补
+8. quick tunnel/tailscale（M5）→ token 强制
+9. m64 控制面保护 → 最低权重 + nice 10
+10. hub 并发×payload 内存 → 默认并发 4-8 可调
+11. gh 未登录 → push 可能卡住；先本地 commit 保版本，remote 问用户/查 credential helper
+12. m64 modeldeck 系统级 inactive → FF-M64 渠道前先确认它是 --user 服务还是真没跑
+
+## 8. 当前状态快照（压缩后从这里接续）
+
+- 已完成：全部调查（本文档 §3 就是调查结果）；项目目录已建、本 plan.md 已写
+- 下一步（按序）：
+  1. `git init` + 首次 commit（本文件 + README 占位）；查 push 凭据（`git config --global credential.helper`、`ls ~/.git-credentials`），能建 remote 就建（RoyChong5053/ffmpeg-api-server，private 与否参照 one-api）
+  2. 写 `worker/ffmpeg_worker.py`（契约见 §4）+ `~/LLM/ffmpeg-api-server.sh` + entries.yaml 加 entry（备份先）+ reload
+  3. 本机冒烟（§M1 检查项）
+  4. modeldeck proxy.go 一行 + 重建 + 重启 + 经 deck 直测
+  5. one-api 改造（§3 坐标都列好了）+ 测试 + push + m64 部署
+  6. 渠道创建（先查 `~/app/video-transcript-server/config.py`/clients.py 里有没有 one-api token/管理凭据可复用；没有就问用户要 UI 建渠道还是给 admin）
+  7. E2E 验证 M1 达成 → commit+push+更新本文件
+
+## 9. 会话日志（append-only）
+
+- 2026-12-28：计划定稿（数据面 base64、/v1/ffmpeg 独立格式替换 OCR、local_model 免超时、modeldeck 对接）；完成 §3 全部源码调查；建项目+plan.md。
