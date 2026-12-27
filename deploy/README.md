@@ -45,6 +45,19 @@ modeldeck 脚本目录：`~/LLM/`（Termux 上是 `$PREFIX/../../home/.../LLM` �
 7. one-api 建渠道：照 `deploy/one-api/ffmpeg-channel.template.json`，base_url 填该设备 LAN/tailscale 地址 + `:12688`，models 只填该设备实际会的能力标签，key 填该设备 DECK_TOKEN。
 8. E2E：`ONEAPI_BASE=... ONEAPI_TOKEN=sk-... python3 scripts/e2e_test.py --model ffmpeg-webp`，响应 `host` 字段应为目标设备名。
 
+## Hub WebUI（M3，部署在 m64）
+
+批量图片压缩编排层：扫描（本地目录/WebDAV）→ 勾选 → 预设 → 经 one-api `/v1/ffmpeg` 派发到舰队 →
+写回镜像路径 → post-action → 统计。设计详见 plan.md §10。
+
+- 部署：m64 `~/LLM/ffmpeg-hub.sh`（构建-if-stale，`CGO_ENABLED=0`），数据目录
+  `~/.local/state/ffmpeg-hub/`（settings.json 0600 存 token + jobs.json 续跑）。
+- 访问：LOQ 浏览器 `http://192.168.10.2:8300`；首启日志打印 auth token（也存 settings.json）。
+- 设置 UI 里填 one-api 地址与用户 token（E2E token models 限定 ffmpeg-* 即可）；
+  WebDAV（192.168.100.20:11437）当前离线，恢复后可在设置里配 + 测试连通。
+- 启动/重启：`pkill -f ffmpeg-hub && nohup ~/LLM/ffmpeg-hub.sh >> ~/.local/state/ffmpeg-hub/hub.log 2>&1 &`
+  （先 `mkdir -p` 数据目录；将来 service 化）。
+
 ## 能力标签与 models 字段
 
 worker 启动时检测编码器，只广播会做的：`ffmpeg`（万能）、`ffmpeg-webp`、`ffmpeg-avif`（需 libaom-av1）、`ffmpeg-jpg`、`ffmpeg-png`。
