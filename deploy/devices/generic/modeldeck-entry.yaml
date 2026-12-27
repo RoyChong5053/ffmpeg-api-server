@@ -1,0 +1,29 @@
+# Generic modeldeck entry fragment for an ffmpeg worker.
+# Append under `entries:` (4-space indent) in ~/.config/modeldeck/entries.yaml.
+# Replace <HOME> with the device home:
+#   LOQ/m64/d3180: /home/roychong    Termux: /data/data/com.termux/files/home
+# Add per-device `env:` tuning:
+#   m64 / d3180 (2 weak cores, shared hosts):
+#     env: ["FFMPEG_WORKER_THREADS=2", "FFMPEG_WORKER_NICE=10"]
+#   gt20 / lgv35 / mate10: omit env (worker caps threads at min(nproc,8))
+    - id: ffmpeg
+      name: FFmpeg worker
+      aliases: [ffmpeg, ffmpeg-webp, ffmpeg-avif, ffmpeg-jpg, ffmpeg-png]
+      script: <HOME>/LLM/ffmpeg-api-server.sh
+      mode: server
+      host: 127.0.0.1
+      port: 11450
+      ready:
+        type: http
+        path: /healthz
+        pattern: '"status": "ok"'
+        seconds: 0
+        timeout: 60
+      placement: cpu
+      resources:
+        vram_mb: 0
+        ram_mb: 300
+      ttl: 180
+      tags:
+        - ffmpeg
+        - image
